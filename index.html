@@ -48,12 +48,21 @@ form button:disabled{opacity:.5}
 .hgEigen label.knopf{background:#00a884;color:#fff;border-radius:8px;padding:12px;text-align:center;cursor:pointer}
 .hgEigen input[type=range]{width:100%}
 .hgEigen small{opacity:.7}
+#pushFrage{background:#1f2c34;border-bottom:1px solid #2a3942;padding:10px 14px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;font-size:14px}
+#pushFrage span{flex:1;min-width:180px}
+#pushFrage div{display:flex;gap:8px}
+#pushFrage button{border:none;border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer;background:#2a3942;color:#e9edef}
+#pushFrage #pushJa{background:#00a884;color:#fff;font-weight:bold}
 [hidden]{display:none!important}
 </style>
 </head>
 <body>
 <div id="app">
   <header><h1>Marcel Chat</h1><div class="knoepfe"><button id="glocke" hidden aria-label="Benachrichtigungen" title="Benachrichtigungen">🔕</button><button id="hgKnopf" aria-label="Hintergrund ändern" title="Hintergrund ändern">🎨</button><button id="abmelden" hidden>Abmelden</button></div></header>
+  <div id="pushFrage" hidden>
+    <span>🔔 Benachrichtigungen einschalten, damit du neue Nachrichten mitbekommst?</span>
+    <div><button type="button" id="pushJa">Einschalten</button><button type="button" id="pushNein">Nein, danke</button></div>
+  </div>
   <div id="login">
     <p>Bitte mit deinem Google-Konto anmelden.</p>
     <button id="anmelden">Mit Google anmelden</button>
@@ -148,7 +157,7 @@ onAuthStateChanged(auth, user => {
   $("abmelden").hidden = !drin;
   if (abo) { abo(); abo = null; }
   $("glocke").hidden = !drin;
-  if (!drin) return;
+  if (!drin) { $("pushFrage").hidden = true; return; }
   pushStart(user);
 
   const q = query(collection(db, "nachrichten"), orderBy("zeit"), limitToLast(100));
@@ -478,12 +487,53 @@ async function tokenSpeichern(u) {
   schreiben(pushKey(), id);
 }
 
-// Nach dem Anmelden: Glocke zeigen und den Token auffrischen, falls Benachrichtigungen an sind.
+// Merkt sich, wenn jemand die Benachrichtigungen bewusst aus hat (dann nicht mehr nachfragen).
+const ausKey = () => "chatPushAus-" + (auth.currentUser ? auth.currentUser.uid : "");
+
+// Nach dem Anmelden: Benachrichtigungen möglichst von selbst einschalten.
+// - Erlaubnis schon da: Token einfach (wieder) speichern, ohne zu fragen.
+// - Noch nicht gefragt: Leiste "Benachrichtigungen einschalten?" zeigen, ein Tipp reicht.
+//   (Ohne Tipp darf eine App auf dem Handy nicht nach der Erlaubnis fragen.)
 async function pushStart(u) {
   await pushUnterstuetzt();
   glockeZeigen();
-  if (pushAn() && VAPID_KEY) tokenSpeichern(u).catch(() => {}).finally(glockeZeigen);
+  if (!pushOk || !VAPID_KEY || lesen(ausKey())) return;
+  if (Notification.permission === "granted") {
+    tokenSpeichern(u).catch(() => {}).finally(glockeZeigen);
+  } else if (Notification.permission === "default") {
+    $("pushFrage").hidden = false;
+  }
 }
+
+async function pushEinschalten(u) {
+  pushBusy = true;
+  try {
+    const erlaubnis = await Notification.requestPermission();
+    if (erlaubnis !== "granted") {
+      alert(erlaubnis === "denied"
+        ? "Benachrichtigungen sind blockiert. Bitte in den Einstellungen des Handys für diese App erlauben."
+        : "Keine Erlaubnis erteilt.");
+      return;
+    }
+    await tokenSpeichern(u);
+    schreiben(ausKey(), null);
+    alert("Benachrichtigungen sind an. Du bekommst jetzt Bescheid, wenn jemand anderes schreibt.");
+  } catch (e) {
+    alert("Benachrichtigungen konnten nicht eingeschaltet werden: " + (e.code || e.message));
+  } finally {
+    pushBusy = false;
+    glockeZeigen();
+  }
+}
+
+$("pushJa").onclick = () => {
+  $("pushFrage").hidden = true;
+  if (auth.currentUser && !pushBusy) pushEinschalten(auth.currentUser);
+};
+$("pushNein").onclick = () => {
+  $("pushFrage").hidden = true;
+  schreiben(ausKey(), "1");
+};
 
 $("glocke").onclick = async () => {
   const u = auth.currentUser;
@@ -501,28 +551,14 @@ $("glocke").onclick = async () => {
     try { await deleteToken(getMessaging(app)); } catch (e) {}
     if (id) await deleteDoc(doc(db, "geraete", id)).catch(() => {});
     schreiben(pushKey(), null);
+    schreiben(ausKey(), "1");
     pushBusy = false;
     glockeZeigen();
     return;
   }
   if (!VAPID_KEY) { alert("Die Benachrichtigungen sind noch nicht fertig eingerichtet."); return; }
-  pushBusy = true;
-  try {
-    const erlaubnis = await Notification.requestPermission();
-    if (erlaubnis !== "granted") {
-      alert(erlaubnis === "denied"
-        ? "Benachrichtigungen sind blockiert. Bitte in den Einstellungen des Handys für diese App erlauben."
-        : "Keine Erlaubnis erteilt.");
-      return;
-    }
-    await tokenSpeichern(u);
-    alert("Benachrichtigungen sind an. Du bekommst jetzt Bescheid, wenn jemand anderes schreibt.");
-  } catch (e) {
-    alert("Benachrichtigungen konnten nicht eingeschaltet werden: " + (e.code || e.message));
-  } finally {
-    pushBusy = false;
-    glockeZeigen();
-  }
+  $("pushFrage").hidden = true;
+  await pushEinschalten(u);
 };
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");

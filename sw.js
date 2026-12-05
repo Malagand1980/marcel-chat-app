@@ -1,4 +1,4 @@
-const VERSION = "chat-v3";
+const VERSION = "chat-v4";
 const DATEIEN = ["./", "index.html", "manifest.webmanifest", "icon.svg"];
 
 self.addEventListener("install", e => {

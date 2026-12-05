@@ -1,0 +1,73 @@
+# Veröffentlicht die Cloud Function für die Push-Benachrichtigungen bei Firebase,
+# sobald sich in "functions/" etwas auf "main" ändert. Kann im Tab "Actions" auch
+# von Hand gestartet werden ("Run workflow").
+#
+# Die App selbst kommt weiterhin über GitHub Pages, daran ändert sich nichts.
+#
+# Benötigt einmalig das GitHub-Secret FIREBASE_SERVICE_ACCOUNT
+# (Inhalt der Schlüsseldatei .json eines Google-Cloud-Dienstkontos).
+# Optional die GitHub-Variable FUNCTION_REGION (Standard: europe-west1),
+# passend zum Standort der Firestore-Datenbank.
+
+name: Benachrichtigungen veröffentlichen
+
+on:
+  push:
+    branches: [main]
+    paths: ["functions/**", "firebase.json", ".github/workflows/firebase-functions.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: firebase-functions
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Code holen
+        uses: actions/checkout@v4
+
+      - name: Node.js einrichten
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Schlüssel bereitlegen
+        id: key
+        env:
+          SA_KEY: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$SA_KEY" ]; then
+            echo "::warning::Das Secret FIREBASE_SERVICE_ACCOUNT fehlt noch. Die Benachrichtigungen werden erst veröffentlicht, wenn es unter Settings > Secrets and variables > Actions angelegt ist."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf '%s' "$SA_KEY" > "$RUNNER_TEMP/sa.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/sa.json" >> "$GITHUB_ENV"
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+
+      - name: Region einsetzen
+        if: steps.key.outputs.ok == 'true' && vars.FUNCTION_REGION != ''
+        env:
+          REGION: ${{ vars.FUNCTION_REGION }}
+        run: sed -i "s|__FUNCTION_REGION__|${REGION}|g" functions/index.js
+
+      - name: Pakete installieren und testen
+        if: steps.key.outputs.ok == 'true'
+        run: |
+          npm ci --prefix functions --no-audit --no-fund
+          npm test --prefix functions
+
+      - name: Cloud Function veröffentlichen
+        if: steps.key.outputs.ok == 'true'
+        # --force richtet beim ersten Mal die Aufräum-Regel für alte Function-Abbilder ein.
+        run: npx --yes firebase-tools@15 deploy --only functions --project test-app-erstellung --non-interactive --force
+
+      - name: Schlüssel wieder löschen
+        if: always()
+        run: rm -f "$RUNNER_TEMP/sa.json"
